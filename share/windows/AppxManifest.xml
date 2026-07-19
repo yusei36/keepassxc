@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<!--
+  PoC MSIX manifest for the native Windows passkey provider. Windows requires a passkey plugin
+  authenticator's COM server to be declared in a signed MSIX package; unpackaged COM registration
+  fails WebAuthNPluginAddAuthenticator with hr=0x8009000F.
+
+  This is a developer/PoC manifest: Identity/Publisher must match the (self-signed) cert used to sign
+  the package, and the Class Id MUST match CLSID_KeePassXCPasskeyAuthenticator in
+  src/winpasskey/WinPasskeyAuthenticator.cpp ({6f9e3a4c-1d2b-4e7a-9c83-5b2f1a0d7e64}).
+
+  Note: like the Microsoft sample, the COM server is the KeePassXC executable itself, launched with
+  an activation argument. The running instance registers the class object via CoRegisterClassObject
+  and calls WebAuthNPluginAddAuthenticator at startup (see WinPasskey::Provider).
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  IgnorableNamespaces="uap rescap com uap10">
+
+  <Identity
+    Name="KeePassXCTeam.KeePassXC.PasskeyProviderPoC"
+    Publisher="CN=KeePassXC PoC Dev"
+    Version="1.0.0.0" />
+
+  <Properties>
+    <DisplayName>KeePassXC (Passkey Provider PoC)</DisplayName>
+    <PublisherDisplayName>KeePassXC Team</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22635.4515" MaxVersionTested="10.0.28000.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us"/>
+  </Resources>
+
+  <Applications>
+    <Application Id="KeePassXC"
+      Executable="KeePassXC.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="KeePassXC (Passkey Provider PoC)"
+        Description="KeePassXC native Windows passkey provider proof of concept"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png"/>
+        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer Executable="KeePassXC.exe" Arguments="-PluginActivated" DisplayName="KeePassXC Passkey Provider">
+              <com:Class Id="6f9e3a4c-1d2b-4e7a-9c83-5b2f1a0d7e64" DisplayName="KeePassXC Passkey Provider"/>
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

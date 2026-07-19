@@ -286,6 +286,13 @@ if(KPXC_FEATURE_BROWSER)
             gui/passkeys/PasskeyImportDialog.cpp)
 endif()
 
+# Native Windows passkey provider (Plugin Authenticator COM server). Requires the Windows SDK
+# (WindowsApp.lib) and reuses the browser library's passkey backend.
+if(WIN32 AND WINSDK AND KPXC_FEATURE_BROWSER)
+    add_subdirectory(winpasskey)
+    set(winpasskey_LIB winpasskey)
+endif()
+
 if(KPXC_FEATURE_NETWORK)
     list(APPEND gui_SOURCES
             networking/HibpDownloader.cpp
@@ -376,6 +383,11 @@ if(WIN32)
     target_link_libraries(keepassxc_gui Wtsapi32.lib Ws2_32.lib)
     if (WINSDK)
         target_link_libraries(keepassxc_gui WindowsApp.lib)
+    endif()
+    if (winpasskey_LIB)
+        target_link_libraries(keepassxc_gui ${winpasskey_LIB})
+        # PUBLIC: MainWindow has an #ifdef'd member; all TUs including MainWindow.h must agree on layout
+        target_compile_definitions(keepassxc_gui PUBLIC WITH_XC_WINPASSKEY)
     endif()
 endif()
 

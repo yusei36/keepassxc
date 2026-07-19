@@ -39,6 +39,13 @@ class InactivityTimer;
 class SearchWidget;
 class MainWindowEventFilter;
 
+#ifdef WITH_XC_WINPASSKEY
+namespace WinPasskey
+{
+    class Provider;
+}
+#endif
+
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -204,6 +211,10 @@ private:
     QTimer m_updateCheckTimer;
     QTimer m_trayIconTriggerTimer;
     QSystemTrayIcon::ActivationReason m_trayIconTriggerReason;
+
+#ifdef WITH_XC_WINPASSKEY
+    QScopedPointer<WinPasskey::Provider> m_winPasskeyProvider;
+#endif
 
     friend class MainWindowEventFilter;
 };

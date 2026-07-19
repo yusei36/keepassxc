@@ -48,17 +48,23 @@ int PasskeyUtils::checkLimits(const QJsonObject& pkOptions) const
     return PASSKEYS_SUCCESS;
 }
 
-// Basic check for the object that it contains necessary variables in a correct form
-bool PasskeyUtils::checkCredentialCreationOptions(const QJsonObject& credentialCreationOptions) const
+// Basic check for the object that it contains necessary variables in a correct form.
+// The native Windows passkey provider path passes requireClientData=false: the OS owns the
+// clientDataJSON and never hands it to us, and registration attestation does not sign it.
+bool PasskeyUtils::checkCredentialCreationOptions(const QJsonObject& credentialCreationOptions,
+                                                  bool requireClientData) const
 {
+    if (requireClientData
+        && (!credentialCreationOptions["clientDataJSON"].isString()
+            || credentialCreationOptions["clientDataJSON"].toString().isEmpty())) {
+        return false;
+    }
+
     if (!credentialCreationOptions["attestation"].isString()
-        || credentialCreationOptions["attestation"].toString().isEmpty()
-        || !credentialCreationOptions["clientDataJSON"].isString()
-        || credentialCreationOptions["clientDataJSON"].toString().isEmpty()
-        || !credentialCreationOptions["rp"].isObject() || credentialCreationOptions["rp"].toObject().isEmpty()
-        || !credentialCreationOptions["user"].isObject() || credentialCreationOptions["user"].toObject().isEmpty()
-        || !credentialCreationOptions["residentKey"].isBool() || credentialCreationOptions["residentKey"].isUndefined()
-        || !credentialCreationOptions["userPresence"].isBool()
+        || credentialCreationOptions["attestation"].toString().isEmpty() || !credentialCreationOptions["rp"].isObject()
+        || credentialCreationOptions["rp"].toObject().isEmpty() || !credentialCreationOptions["user"].isObject()
+        || credentialCreationOptions["user"].toObject().isEmpty() || !credentialCreationOptions["residentKey"].isBool()
+        || credentialCreationOptions["residentKey"].isUndefined() || !credentialCreationOptions["userPresence"].isBool()
         || credentialCreationOptions["userPresence"].isUndefined()
         || !credentialCreationOptions["userVerification"].isBool()
         || credentialCreationOptions["userVerification"].isUndefined()

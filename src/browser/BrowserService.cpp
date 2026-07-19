@@ -795,6 +795,201 @@ QJsonObject BrowserService::showPasskeysAuthenticationPrompt(const QJsonObject& 
     return getPasskeyError(ERROR_PASSKEYS_REQUEST_CANCELED);
 }
 
+// Native Windows passkey provider: register. The OS provides a pre-computed clientDataHash; the
+// publicKeyOptions are already transformed CredentialCreationOptions (rp/user/pubKeyCredParams/etc.)
+// and do not carry a clientDataJSON. Operates on the currently selected open database.
+QJsonObject BrowserService::showPasskeysRegisterPromptForHash(const QJsonObject& publicKeyOptions,
+                                                              const QByteArray& clientDataHash,
+                                                              const QString& rpName,
+                                                              const QString& groupName)
+{
+    Q_UNUSED(clientDataHash) // Registration attestation does not sign the clientData hash.
+
+    auto db = selectedDatabase();
+    if (!db) {
+        return getPasskeyError(ERROR_KEEPASS_DATABASE_NOT_OPENED);
+    }
+
+    const auto rpId = publicKeyOptions["rp"].toObject()["id"].toString();
+    const auto timeout = publicKeyOptions["timeout"].toInt();
+    const auto user = publicKeyOptions["user"].toObject();
+    const auto username = user["name"].toString();
+    const auto userId = user["id"].toString();
+
+    const auto existingEntries = getOpenDatabasePasskeyEntriesWithUserHandle(rpId, userId);
+
+    raiseWindow();
+    BrowserPasskeysConfirmationDialog confirmDialog(m_currentDatabaseWidget);
+    confirmDialog.registerCredential(username, rpId, existingEntries, timeout);
+
+    if (confirmDialog.exec() != QDialog::Accepted) {
+        hideWindow();
+        return getPasskeyError(ERROR_PASSKEYS_REQUEST_CANCELED);
+    }
+
+    const auto publicKeyCredentials = browserPasskeys()->buildRegisterPublicKeyCredentialFromHash(publicKeyOptions);
+    if (publicKeyCredentials.credentialId.isEmpty() || publicKeyCredentials.key.isEmpty()
+        || publicKeyCredentials.response.isEmpty()) {
+        hideWindow();
+        return getPasskeyError(ERROR_PASSKEYS_UNKNOWN_ERROR);
+    }
+
+    if (confirmDialog.isPasskeyUpdated() && confirmDialog.getSelectedEntry()) {
+        addPasskeyToEntry(confirmDialog.getSelectedEntry(),
+                          rpId,
+                          rpName,
+                          username,
+                          publicKeyCredentials.credentialId,
+                          userId,
+                          publicKeyCredentials.key);
+    } else {
+        const auto createResponse = createNewGroup(groupName.isEmpty() ? PASSKEYS_DEFAULT_GROUP_NAME : groupName, true);
+        const auto group = db->rootGroup()->findGroupByUuid(Tools::hexToUuid(createResponse["uuid"].toString()));
+        addPasskeyToGroup(db,
+                          group,
+                          QString("https://%1").arg(rpId),
+                          rpId,
+                          rpName,
+                          username,
+                          publicKeyCredentials.credentialId,
+                          userId,
+                          publicKeyCredentials.key);
+    }
+
+    hideWindow();
+    return publicKeyCredentials.response;
+}
+
+// Native Windows passkey provider: authenticate. Signs the OS-supplied clientDataHash directly.
+QJsonObject BrowserService::showPasskeysAuthenticationPromptForHash(const QJsonObject& assertionOptions,
+                                                                    const QByteArray& clientDataHash)
+{
+    auto db = getDatabase();
+    if (!db) {
+        return getPasskeyError(ERROR_KEEPASS_DATABASE_NOT_OPENED);
+    }
+
+    const auto rpId = assertionOptions["rpId"].toString();
+    const auto entries = getOpenDatabasePasskeyAllowedEntries(assertionOptions, rpId);
+    if (entries.isEmpty()) {
+        return getPasskeyError(ERROR_KEEPASS_NO_LOGINS_FOUND);
+    }
+
+    const auto timeout = assertionOptions["timeout"].toInt();
+
+    raiseWindow();
+    BrowserPasskeysConfirmationDialog confirmDialog(m_currentDatabaseWidget);
+    confirmDialog.authenticateCredential(entries, rpId, timeout);
+    if (confirmDialog.exec() != QDialog::Accepted) {
+        hideWindow();
+        return getPasskeyError(ERROR_PASSKEYS_REQUEST_CANCELED);
+    }
+    hideWindow();
+
+    const auto selectedEntry = confirmDialog.getSelectedEntry();
+    if (!selectedEntry) {
+        return getPasskeyError(ERROR_PASSKEYS_UNKNOWN_ERROR);
+    }
+
+    const auto privateKeyPem = selectedEntry->attributes()->value(EntryAttributes::KPEX_PASSKEY_PRIVATE_KEY_PEM);
+    const auto credentialId = passkeyUtils()->getCredentialIdFromEntry(selectedEntry);
+    const auto userHandle = selectedEntry->attributes()->value(EntryAttributes::KPEX_PASSKEY_USER_HANDLE);
+
+    const auto beFlag =
+        selectedEntry->attributes()->hasKey(EntryAttributes::KPEX_PASSKEY_FLAG_BE)
+            ? selectedEntry->attributes()->value(EntryAttributes::KPEX_PASSKEY_FLAG_BE) == "1"
+                  || selectedEntry->attributes()->value(EntryAttributes::KPEX_PASSKEY_FLAG_BE) == TRUE_STR
+            : DEFAULT_BE_FLAG;
+    const auto bsFlag =
+        selectedEntry->attributes()->hasKey(EntryAttributes::KPEX_PASSKEY_FLAG_BS)
+            ? selectedEntry->attributes()->value(EntryAttributes::KPEX_PASSKEY_FLAG_BS) == "1"
+                  || selectedEntry->attributes()->value(EntryAttributes::KPEX_PASSKEY_FLAG_BS) == TRUE_STR
+            : DEFAULT_BS_FLAG;
+
+    const auto publicKeyCredential = browserPasskeys()->buildGetPublicKeyCredentialFromHash(
+        assertionOptions, clientDataHash, credentialId, userHandle, privateKeyPem, beFlag, bsFlag);
+    if (publicKeyCredential.isEmpty()) {
+        return getPasskeyError(ERROR_PASSKEYS_UNKNOWN_ERROR);
+    }
+
+    return publicKeyCredential;
+}
+
+QList<PasskeyCredential> BrowserService::getAllPasskeyCredentials()
+{
+    QList<PasskeyCredential> credentials;
+    const auto db = getDatabase();
+    if (!db || !db->rootGroup()) {
+        return credentials;
+    }
+
+    for (const auto* group : db->rootGroup()->groupsRecursive(true)) {
+        if (group->isRecycled()) {
+            continue;
+        }
+        for (auto* entry : group->entries()) {
+            if (entry->isRecycled() || !entry->hasPasskey()) {
+                continue;
+            }
+            PasskeyCredential credential;
+            credential.credentialId = passkeyUtils()->getCredentialIdFromEntry(entry);
+            credential.rpId = entry->attributes()->value(EntryAttributes::KPEX_PASSKEY_RELYING_PARTY);
+            credential.userHandle = entry->attributes()->value(EntryAttributes::KPEX_PASSKEY_USER_HANDLE);
+            credential.username = passkeyUtils()->getUsernameFromEntry(entry);
+            credentials << credential;
+        }
+    }
+
+    return credentials;
+}
+
+// Passkey entry lookups for the in-process Windows path. These mirror getPasskeyEntries* but search
+// the currently open database directly instead of the browser-key-scoped database set.
+QList<Entry*> BrowserService::getOpenDatabasePasskeyEntries(const QString& rpId)
+{
+    QList<Entry*> entries;
+    const auto db = getDatabase();
+    if (!db) {
+        return entries;
+    }
+    for (auto* entry : searchEntries(db, rpId, "", {}, true)) {
+        if (entry->hasPasskey() && entry->attributes()->value(EntryAttributes::KPEX_PASSKEY_RELYING_PARTY) == rpId) {
+            entries << entry;
+        }
+    }
+    return entries;
+}
+
+QList<Entry*> BrowserService::getOpenDatabasePasskeyEntriesWithUserHandle(const QString& rpId, const QString& userId)
+{
+    QList<Entry*> entries;
+    for (auto* entry : getOpenDatabasePasskeyEntries(rpId)) {
+        if (entry->attributes()->value(EntryAttributes::KPEX_PASSKEY_USER_HANDLE) == userId) {
+            entries << entry;
+        }
+    }
+    return entries;
+}
+
+QList<Entry*> BrowserService::getOpenDatabasePasskeyAllowedEntries(const QJsonObject& assertionOptions,
+                                                                   const QString& rpId)
+{
+    QList<Entry*> entries;
+    const auto allowedCredentials = passkeyUtils()->getAllowedCredentialsFromAssertionOptions(assertionOptions);
+    if (!assertionOptions["allowCredentials"].toArray().isEmpty() && allowedCredentials.isEmpty()) {
+        return {};
+    }
+
+    for (auto* entry : getOpenDatabasePasskeyEntries(rpId)) {
+        if (allowedCredentials.contains(passkeyUtils()->getCredentialIdFromEntry(entry))
+            || (allowedCredentials.isEmpty()
+                && entry->attributes()->hasKey(EntryAttributes::KPEX_PASSKEY_USER_HANDLE))) {
+            entries << entry;
+        }
+    }
+    return entries;
+}
+
 void BrowserService::addPasskeyToGroup(const QSharedPointer<Database>& db,
                                        Group* group,
                                        const QString& url,

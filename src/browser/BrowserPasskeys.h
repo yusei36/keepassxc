@@ -86,12 +86,22 @@ public:
 
     PublicKeyCredential buildRegisterPublicKeyCredential(const QJsonObject& credentialCreationOptions,
                                                          const TestingVariables& testingVariables = {});
+    // Windows passkey provider variant: does not require or echo clientDataJSON (the OS owns it).
+    PublicKeyCredential buildRegisterPublicKeyCredentialFromHash(const QJsonObject& credentialCreationOptions);
     QJsonObject buildGetPublicKeyCredential(const QJsonObject& assertionOptions,
                                             const QString& credentialId,
                                             const QString& userHandle,
                                             const QString& privateKeyPem,
                                             const bool beFlag = DEFAULT_BE_FLAG,
                                             const bool bsFlag = DEFAULT_BE_FLAG);
+    // Windows passkey provider variant: signs a pre-computed clientDataHash and omits clientDataJSON.
+    QJsonObject buildGetPublicKeyCredentialFromHash(const QJsonObject& assertionOptions,
+                                                    const QByteArray& clientDataHash,
+                                                    const QString& credentialId,
+                                                    const QString& userHandle,
+                                                    const QString& privateKeyPem,
+                                                    const bool beFlag = DEFAULT_BE_FLAG,
+                                                    const bool bsFlag = DEFAULT_BE_FLAG);
 
     static const QString AAGUID;
 
@@ -112,11 +122,22 @@ public:
     static const QString PASSKEYS_ATTESTATION_NONE;
 
 private:
+    PublicKeyCredential buildRegisterPublicKeyCredential(const QJsonObject& credentialCreationOptions,
+                                                         bool requireClientData,
+                                                         const TestingVariables& testingVariables);
     QByteArray buildAttestationObject(const QJsonObject& credentialCreationOptions,
                                       const QString& extensions,
                                       const QString& credentialId,
                                       const QByteArray& cborEncodedPublicKey,
                                       const TestingVariables& testingVariables = {});
+    // Raw authenticator data including attested credential data (AT flag, AAGUID, credential id and
+    // COSE public key). This is what the attestation object CBOR-wraps and what the native Windows
+    // passkey provider hands to WebAuthNEncodeMakeCredentialResponse.
+    QByteArray buildAttestedAuthenticatorData(const QJsonObject& credentialCreationOptions,
+                                              const QString& extensions,
+                                              const QString& credentialId,
+                                              const QByteArray& cborEncodedPublicKey,
+                                              const TestingVariables& testingVariables = {});
     QByteArray buildAuthenticatorData(const QString& rpId,
                                       const QString& extensions,
                                       const bool beFlag = DEFAULT_BE_FLAG,
@@ -124,6 +145,9 @@ private:
     AttestationKeyPair buildCredentialPrivateKey(int alg, const TestingVariables& testingVariables = {});
     QByteArray
     buildSignature(const QByteArray& authenticatorData, const QByteArray& clientData, const QString& privateKeyPem);
+    QByteArray buildSignatureFromHash(const QByteArray& authenticatorData,
+                                      const QByteArray& clientDataHash,
+                                      const QString& privateKeyPem);
     QJsonObject parseAuthData(const QByteArray& authData) const;
     QJsonObject parseFlags(const QByteArray& flags) const;
     char setFlagsFromJson(const QJsonObject& flags) const;

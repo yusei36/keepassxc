@@ -455,6 +455,58 @@ void TestPasskeys::testGet()
     QCOMPARE(clientDataJsonObject["challenge"].toString(), publicKeyCredentialRequestOptions["challenge"].toString());
 }
 
+// The Windows passkey provider path signs a pre-computed clientDataHash directly. Feeding it the
+// SHA-256 of the same clientDataJson the browser path builds must yield identical authenticatorData
+// and a valid signature, while omitting the clientDataJSON (the OS owns it).
+void TestPasskeys::testGetWithClientDataHash()
+{
+#if BOTAN_VERSION_CODE < BOTAN_VERSION_CODE_FOR(2, 14, 0)
+    QSKIP("ECDSA Signature is broken on Botan < 2.14.0");
+#endif
+    const auto privateKeyPem = QString("-----BEGIN PRIVATE KEY-----"
+                                       "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg5DX2R6I37nMSZqCp"
+                                       "XfHlE3UeitkGGE03FqGsdfxIBoOhRANCAAQG7K80W2KRYW0ZWQOmUCrKMcSVqGnl"
+                                       "8Ifl1LgyzQiF3eLuf+kPDukdB4NKAwnbQiSxC9Ml/xgy4VOZtx1CBOeD"
+                                       "-----END PRIVATE KEY-----");
+    const auto origin = QString("https://webauthn.io");
+    const auto id = QString("yrzFJ5lwcpTwYMOdXSmxF5b5cYQlqBMzbbU_d-oFLO8");
+    const auto publicKeyCredentialRequestOptions =
+        browserMessageBuilder()->getJsonObject(PublicKeyCredentialRequestOptions.toUtf8());
+
+    QJsonObject assertionOptions;
+    const auto assertionResult =
+        browserPasskeysClient()->getAssertionOptions(publicKeyCredentialRequestOptions, origin, &assertionOptions);
+    QVERIFY(assertionResult == 0);
+
+    // Reference output from the browser path, to compare authenticatorData against.
+    const auto browserCredential =
+        browserPasskeys()->buildGetPublicKeyCredential(assertionOptions, id, {}, privateKeyPem);
+    const auto browserAuthData = browserCredential["response"].toObject()["authenticatorData"].toString();
+
+    // Hash the same clientDataJson the browser path would have built and signed.
+    const auto clientDataJson = assertionOptions["clientDataJson"].toString();
+    const auto clientDataHash = browserMessageBuilder()->getSha256Hash(clientDataJson.toUtf8());
+    QCOMPARE(clientDataHash.size(), 32);
+
+    const auto hashCredential =
+        browserPasskeys()->buildGetPublicKeyCredentialFromHash(assertionOptions, clientDataHash, id, {}, privateKeyPem);
+    QVERIFY(!hashCredential.isEmpty());
+    QCOMPARE(hashCredential["id"].toString(), id);
+
+    const auto response = hashCredential["response"].toObject();
+    // Same authenticatorData as the browser path (rpIdHash + flags + counter are deterministic).
+    QCOMPARE(response["authenticatorData"].toString(), browserAuthData);
+    // The OS owns clientDataJSON, so the hash path must not return it.
+    QVERIFY(!response.contains("clientDataJSON"));
+    // A valid (non-empty) DER-encoded ECDSA signature is produced over authData || clientDataHash.
+    QVERIFY(!response["signature"].toString().isEmpty());
+
+    // An invalid (wrong-length) hash must be rejected.
+    const auto badCredential = browserPasskeys()->buildGetPublicKeyCredentialFromHash(
+        assertionOptions, QByteArray("short"), id, {}, privateKeyPem);
+    QVERIFY(badCredential.isEmpty());
+}
+
 void TestPasskeys::testExtensions()
 {
     auto extensions = QJsonObject({{"credProps", true}, {"uvm", true}});

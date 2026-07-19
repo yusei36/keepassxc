@@ -56,6 +56,15 @@ struct EntryParameters
     bool httpAuth;
 };
 
+// A passkey credential surfaced to the native Windows passkey provider / OS autofill cache.
+struct PasskeyCredential
+{
+    QString credentialId; // base64url, as stored in KPEX_PASSKEY_CREDENTIAL_ID / generated user id
+    QString rpId;
+    QString userHandle; // base64url
+    QString username;
+};
+
 class DatabaseWidget;
 class BrowserHost;
 class BrowserAction;
@@ -95,6 +104,18 @@ public:
     QJsonObject showPasskeysAuthenticationPrompt(const QJsonObject& publicKeyOptions,
                                                  const QString& origin,
                                                  const StringPairList& keyList);
+
+    // Native Windows passkey provider entry points. Unlike the browser path, these receive a
+    // pre-computed clientDataHash (the OS owns the challenge/origin and clientDataJSON) and operate
+    // directly on the currently open database rather than a browser-key-scoped database set.
+    QJsonObject showPasskeysRegisterPromptForHash(const QJsonObject& publicKeyOptions,
+                                                  const QByteArray& clientDataHash,
+                                                  const QString& rpName,
+                                                  const QString& groupName);
+    QJsonObject showPasskeysAuthenticationPromptForHash(const QJsonObject& assertionOptions,
+                                                        const QByteArray& clientDataHash);
+    // Enumerate every passkey in the currently open (unlocked) database, for the OS autofill cache.
+    QList<PasskeyCredential> getAllPasskeyCredentials();
     void addPasskeyToGroup(const QSharedPointer<Database>& db,
                            Group* group,
                            const QString& url,
@@ -192,6 +213,10 @@ private:
     getPasskeyEntriesWithUserHandle(const QString& rpId, const QString& userId, const StringPairList& keyList);
     QList<Entry*>
     getPasskeyAllowedEntries(const QJsonObject& assertionOptions, const QString& rpId, const StringPairList& keyList);
+    // Browser-key-independent passkey lookups in the currently open database (Windows provider path).
+    QList<Entry*> getOpenDatabasePasskeyEntries(const QString& rpId);
+    QList<Entry*> getOpenDatabasePasskeyEntriesWithUserHandle(const QString& rpId, const QString& userId);
+    QList<Entry*> getOpenDatabasePasskeyAllowedEntries(const QJsonObject& assertionOptions, const QString& rpId);
     bool isPasskeyCredentialExcluded(const QJsonArray& excludeCredentials,
                                      const QString& rpId,
                                      const StringPairList& keyList);

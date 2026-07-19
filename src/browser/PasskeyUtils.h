@@ -46,7 +46,8 @@ public:
     static PasskeyUtils* instance();
 
     int checkLimits(const QJsonObject& pkOptions) const;
-    bool checkCredentialCreationOptions(const QJsonObject& credentialCreationOptions) const;
+    bool checkCredentialCreationOptions(const QJsonObject& credentialCreationOptions,
+                                        bool requireClientData = true) const;
     bool checkCredentialAssertionOptions(const QJsonObject& assertionOptions) const;
     int getEffectiveDomain(const QString& origin, QString* result) const;
     int validateRpId(const QJsonValue& rpIdValue, const QString& effectiveDomain, QString* result) const;

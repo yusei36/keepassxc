@@ -39,6 +39,7 @@ private slots:
     void testCreatingAttestationObjectWithRSA();
     void testRegister();
     void testGet();
+    void testGetWithClientDataHash();
 
     void testExtensions();
     void testParseFlags();

@@ -19,6 +19,10 @@
 #include "MainWindow.h"
 #include "ui_MainWindow.h"
 
+#ifdef WITH_XC_WINPASSKEY
+#include "winpasskey/WinPasskeyProvider.h"
+#endif
+
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDir>
@@ -657,10 +661,35 @@ MainWindow::MainWindow()
 
     restoreConfigState();
     updateMenuActionState();
+
+#ifdef WITH_XC_WINPASSKEY
+    // Register KeePassXC as a native Windows passkey provider when running from an MSIX package.
+    // Keeps the OS autofill cache in sync with the open database so Windows offers our credentials.
+    if (WinPasskey::Provider::isAvailable()) {
+        m_winPasskeyProvider.reset(new WinPasskey::Provider(this));
+        if (m_winPasskeyProvider->start()) {
+            connect(this,
+                    &MainWindow::databaseUnlocked,
+                    m_winPasskeyProvider.data(),
+                    &WinPasskey::Provider::onDatabaseUnlocked);
+            connect(this,
+                    &MainWindow::databaseLocked,
+                    m_winPasskeyProvider.data(),
+                    &WinPasskey::Provider::onDatabaseLocked);
+        } else {
+            m_winPasskeyProvider.reset();
+        }
+    }
+#endif
 }
 
 MainWindow::~MainWindow()
 {
+#ifdef WITH_XC_WINPASSKEY
+    if (m_winPasskeyProvider) {
+        m_winPasskeyProvider->stop();
+    }
+#endif
 #ifdef KPXC_FEATURE_SSHAGENT
     sshAgent()->removeAllIdentities();
 #endif

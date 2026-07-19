@@ -66,7 +66,22 @@ BrowserPasskeys* BrowserPasskeys::instance()
 PublicKeyCredential BrowserPasskeys::buildRegisterPublicKeyCredential(const QJsonObject& credentialCreationOptions,
                                                                       const TestingVariables& testingVariables)
 {
-    if (!passkeyUtils()->checkCredentialCreationOptions(credentialCreationOptions)) {
+    return buildRegisterPublicKeyCredential(credentialCreationOptions, true, testingVariables);
+}
+
+// Native Windows passkey provider variant: the OS owns the clientDataJSON, so it is neither required
+// in the input nor echoed in the response. Registration attestation does not sign the clientData.
+PublicKeyCredential
+BrowserPasskeys::buildRegisterPublicKeyCredentialFromHash(const QJsonObject& credentialCreationOptions)
+{
+    return buildRegisterPublicKeyCredential(credentialCreationOptions, false, {});
+}
+
+PublicKeyCredential BrowserPasskeys::buildRegisterPublicKeyCredential(const QJsonObject& credentialCreationOptions,
+                                                                      bool requireClientData,
+                                                                      const TestingVariables& testingVariables)
+{
+    if (!passkeyUtils()->checkCredentialCreationOptions(credentialCreationOptions, requireClientData)) {
         return {};
     }
 
@@ -98,11 +113,21 @@ PublicKeyCredential BrowserPasskeys::buildRegisterPublicKeyCredential(const QJso
     // Response
     QJsonObject responseObject;
     responseObject["attestationObject"] = browserMessageBuilder()->getBase64FromArray(attestationObject);
-    responseObject["clientDataJSON"] = browserMessageBuilder()->getBase64FromArray(clientDataJson.toUtf8());
+    // The Windows passkey provider path supplies an empty clientDataJSON: the OS builds and owns the
+    // clientDataJSON itself and does not consume ours. The browser path always provides it here.
+    if (!clientDataJson.isEmpty()) {
+        responseObject["clientDataJSON"] = browserMessageBuilder()->getBase64FromArray(clientDataJson.toUtf8());
+    }
     responseObject["clientExtensionResults"] = credentialCreationOptions["clientExtensionResults"];
 
     // Additions for extension side functions
     responseObject["authenticatorData"] = browserMessageBuilder()->getBase64FromArray(authenticatorData);
+
+    // Native Windows passkey provider needs the attested authenticator data (with AAGUID, credential
+    // id and public key) to build the CTAP make-credential response.
+    responseObject["attestedAuthenticatorData"] =
+        browserMessageBuilder()->getBase64FromArray(buildAttestedAuthenticatorData(
+            credentialCreationOptions, extensions, credentialId, privateKey.cborEncodedPublicKey, testingVariables));
 
     // PublicKey
     responseObject["publicKey"] = browserMessageBuilder()->getBase64FromArray(privateKey.spkiPublicKey);
@@ -159,12 +184,50 @@ QJsonObject BrowserPasskeys::buildGetPublicKeyCredential(const QJsonObject& asse
     return publicKeyCredential;
 }
 
+// Used by the Windows passkey provider: the OS supplies a pre-computed clientDataHash (the challenge
+// and origin are consumed by the OS and never reach us), so we sign that hash directly instead of
+// building and hashing a clientDataJSON. The OS owns the clientDataJSON, so it is not returned here.
+QJsonObject BrowserPasskeys::buildGetPublicKeyCredentialFromHash(const QJsonObject& assertionOptions,
+                                                                 const QByteArray& clientDataHash,
+                                                                 const QString& credentialId,
+                                                                 const QString& userHandle,
+                                                                 const QString& privateKeyPem,
+                                                                 const bool beFlag,
+                                                                 const bool bsFlag)
+{
+    if (clientDataHash.size() != HASH_BYTES) {
+        return {};
+    }
+
+    const auto authenticatorData = buildAuthenticatorData(
+        assertionOptions["rpId"].toString(), assertionOptions["extensions"].toString(), beFlag, bsFlag);
+
+    const auto signature = buildSignatureFromHash(authenticatorData, clientDataHash, privateKeyPem);
+    if (signature.isEmpty()) {
+        return {};
+    }
+
+    QJsonObject responseObject;
+    responseObject["authenticatorData"] = browserMessageBuilder()->getBase64FromArray(authenticatorData);
+    responseObject["clientExtensionResults"] = assertionOptions["clientExtensionResults"];
+    responseObject["signature"] = browserMessageBuilder()->getBase64FromArray(signature);
+    responseObject["userHandle"] = userHandle;
+
+    QJsonObject publicKeyCredential;
+    publicKeyCredential["authenticatorAttachment"] = BrowserPasskeys::ATTACHMENT_PLATFORM;
+    publicKeyCredential["id"] = credentialId;
+    publicKeyCredential["response"] = responseObject;
+    publicKeyCredential["type"] = PUBLIC_KEY;
+
+    return publicKeyCredential;
+}
+
 // https://w3c.github.io/webauthn/#attestation-object
-QByteArray BrowserPasskeys::buildAttestationObject(const QJsonObject& credentialCreationOptions,
-                                                   const QString& extensions,
-                                                   const QString& credentialId,
-                                                   const QByteArray& cborEncodedPublicKey,
-                                                   const TestingVariables& testingVariables)
+QByteArray BrowserPasskeys::buildAttestedAuthenticatorData(const QJsonObject& credentialCreationOptions,
+                                                           const QString& extensions,
+                                                           const QString& credentialId,
+                                                           const QByteArray& cborEncodedPublicKey,
+                                                           const TestingVariables& testingVariables)
 {
     QByteArray result;
 
@@ -205,8 +268,18 @@ QByteArray BrowserPasskeys::buildAttestationObject(const QJsonObject& credential
         result.append(browserMessageBuilder()->getArrayFromBase64(extensions));
     }
 
+    return result;
+}
+
+QByteArray BrowserPasskeys::buildAttestationObject(const QJsonObject& credentialCreationOptions,
+                                                   const QString& extensions,
+                                                   const QString& credentialId,
+                                                   const QByteArray& cborEncodedPublicKey,
+                                                   const TestingVariables& testingVariables)
+{
     // The final result should be CBOR encoded
-    return m_browserCbor.cborEncodeAttestation(result);
+    return m_browserCbor.cborEncodeAttestation(buildAttestedAuthenticatorData(
+        credentialCreationOptions, extensions, credentialId, cborEncodedPublicKey, testingVariables));
 }
 
 // Build a short version of the attestation object for webauthn.get
@@ -337,7 +410,17 @@ QByteArray BrowserPasskeys::buildSignature(const QByteArray& authenticatorData,
                                            const QByteArray& clientData,
                                            const QString& privateKeyPem)
 {
+    // The browser path receives the full clientDataJson and is responsible for hashing it.
+    // The Windows passkey provider path only receives a pre-computed clientDataHash (the OS
+    // consumes the challenge/origin), so it calls buildSignatureFromHash() directly.
     const auto clientDataHash = browserMessageBuilder()->getSha256Hash(clientData);
+    return buildSignatureFromHash(authenticatorData, clientDataHash, privateKeyPem);
+}
+
+QByteArray BrowserPasskeys::buildSignatureFromHash(const QByteArray& authenticatorData,
+                                                   const QByteArray& clientDataHash,
+                                                   const QString& privateKeyPem)
+{
     const auto attToBeSigned = authenticatorData + clientDataHash;
 
     try {

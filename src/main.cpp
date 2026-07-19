@@ -53,6 +53,22 @@ int main(int argc, char** argv)
 {
     QT_REQUIRE_VERSION(argc, argv, QT_VERSION_STR)
 
+#ifdef WITH_XC_WINPASSKEY
+    // Strip COM plugin-authenticator activation switches the option parser doesn't know
+    {
+        int kept = 0;
+        for (int i = 0; i < argc; ++i) {
+            if (_stricmp(argv[i], "-PluginActivated") == 0 || _stricmp(argv[i], "-Embedding") == 0
+                || _stricmp(argv[i], "/Embedding") == 0) {
+                continue;
+            }
+            argv[kept++] = argv[i];
+        }
+        argc = kept;
+        argv[argc] = nullptr;
+    }
+#endif
+
 #ifdef Q_OS_WIN
     // Set OPENSSL_* variables to an invalid location to prevent DLL injection via openssl.cnf.
     // vcpkg by default hard-codes this to its packages location, which may be user-writable.
